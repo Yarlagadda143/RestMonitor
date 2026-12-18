@@ -355,7 +355,19 @@ impl DirectXAtlasTextures {
             width: DevicePixels(SHARED_PAGE_SIDE),
             height: DevicePixels(SHARED_PAGE_SIDE),
         };
-        let size = if image_kind(kind)
+        // Start small for text-only pages. Subsequent pages retain the normal
+        // capacity for larger character sets and high-DPI windows.
+        let first_glyph_page = match kind {
+            AtlasTextureKind::Monochrome => self.monochrome_textures.textures.is_empty(),
+            AtlasTextureKind::Subpixel => self.subpixel_textures.textures.is_empty(),
+            _ => false,
+        };
+        let size = if first_glyph_page && min_size.width.0 <= 512 && min_size.height.0 <= 512 {
+            Size {
+                width: DevicePixels(512),
+                height: DevicePixels(512),
+            }
+        } else if image_kind(kind)
             && (min_size.width > DEFAULT_ATLAS_SIZE.width
                 || min_size.height > DEFAULT_ATLAS_SIZE.height)
         {

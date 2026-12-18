@@ -242,7 +242,8 @@ pub struct DiskQuery {
 impl Default for DiskQuery {
     fn default() -> Self {
         Self {
-            buf: AlignedBuf::with_capacity(2 * 1024 * 1024),
+            // The system query grows this reusable buffer to the reported size.
+            buf: AlignedBuf::with_capacity(512 * 1024),
         }
     }
 }
