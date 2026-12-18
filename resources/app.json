@@ -1,0 +1,27 @@
+{
+    "productName":  "RestMonitor",
+    "version":  "0.8.0",
+    "identifier":  "dev.restmonitor.taskmanager",
+    "publisher":  "RestMonitor local fork",
+    "copyright":  "© 2026 Argus contributors",
+    "homepage":  "https://argustask.com",
+    "community":  {
+                      "url":  "https://qm.qq.com/q/97YqJAQRNK",
+                      "group":  "453803497",
+                      "channel":  "https://t.me/argustask"
+                  },
+    "window":  {
+                   "width":  1000,
+                   "height":  680,
+                   "minWidth":  309,
+                   "minHeight":  312
+               },
+    "updater":  {
+                    "pubkey":  "",
+                    "pqPubkeys":  [
+
+                                  ],
+                    "pqRequired":  false,
+                    "enabled":  false
+                }
+}

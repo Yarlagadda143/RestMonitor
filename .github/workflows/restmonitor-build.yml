@@ -1,0 +1,144 @@
+name: RestMonitor Windows Desktop Candidate
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    runs-on: windows-latest
+    timeout-minutes: 120
+
+    defaults:
+      run:
+        shell: pwsh
+
+    env:
+      CARGO_TERM_COLOR: never
+
+    steps:
+      - name: Checkout baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Prepare evidence
+        run: |
+          New-Item -ItemType Directory -Path evidence -Force |
+            Out-Null
+
+          git rev-parse HEAD |
+            Set-Content evidence/commit.txt
+
+          Get-FileHash Cargo.lock,pnpm-lock.yaml -Algorithm SHA256 |
+            ConvertTo-Json |
+            Set-Content evidence/lockfiles-before.json
+
+      - name: Prepare exact Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --no-self-update
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          rustc +1.100.1-x86_64-pc-windows-msvc -vV |
+            Tee-Object evidence/rust-version.txt
+
+      - name: Compile RestMonitor helpers
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+
+          cargo +1.100.1-x86_64-pc-windows-msvc build --locked --release --target x86_64-pc-windows-msvc --jobs 3 -p argus-service --bins 2>&1 |
+            Tee-Object evidence/helpers-build.txt
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Compile RestMonitor desktop application
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+
+          $release = Join-Path $PWD "target/x86_64-pc-windows-msvc/release"
+
+          foreach ($file in @(
+              "argus-taskmgr-launcher.exe",
+              "argus-taskmgr-recover.exe"
+          )) {
+            if (-not (Test-Path (Join-Path $release $file))) {
+              throw "Missing compiled helper: $file"
+            }
+          }
+
+          $env:ARGUS_BUILD_ASSETS = $release
+
+          cargo +1.100.1-x86_64-pc-windows-msvc build --locked --release --target x86_64-pc-windows-msvc --jobs 3 -p argus --bin RestMonitor 2>&1 |
+            Tee-Object evidence/desktop-build.txt
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $exe = Join-Path $release "RestMonitor.exe"
+
+          if (-not (Test-Path $exe)) {
+            throw "Desktop executable missing"
+          }
+
+          Get-FileHash $exe -Algorithm SHA256 |
+            Format-List |
+            Out-File evidence/baseline-sha256.txt
+
+          Get-Item $exe |
+            Select-Object Name,Length |
+            ConvertTo-Json |
+            Set-Content evidence/baseline-size.json
+
+      - name: Run standard Rust regression tests
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+
+          cargo +1.100.1-x86_64-pc-windows-msvc test --workspace --locked --jobs 3 2>&1 |
+            Tee-Object evidence/rust-tests.txt
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Verify locked dependencies
+        if: always()
+        run: |
+          $expected = @{
+            "Cargo.lock" = "C7A56F655E73F444401C52DF00DD239919DED8DAA80D22CB7494746F51619330"
+            "pnpm-lock.yaml" = "FC1037D044E71733DE5B78D23A55F19DF9D4AB9FB8F4D51FD7B283AE15C0B9F4"
+          }
+
+          foreach ($file in $expected.Keys) {
+            $hash = (Get-FileHash $file -Algorithm SHA256).Hash
+
+            if ($hash -ne $expected[$file]) {
+              throw "Lockfile changed: $file"
+            }
+
+            Write-Host "UNCHANGED=$file"
+          }
+
+      - name: Upload build evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: restmonitor-desktop-evidence
+          path: evidence/
+          retention-days: 14
+
+      - name: Upload unsigned RestMonitor executable
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: restmonitor-desktop-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/RestMonitor.exe
+          if-no-files-found: error
+          retention-days: 14
