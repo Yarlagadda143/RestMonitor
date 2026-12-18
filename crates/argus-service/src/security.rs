@@ -949,7 +949,7 @@ pub(crate) mod tests {
                 Some(UnsafeTarget::ProtectedDir),
             ),
             (
-                r"c:\program files\argus privileged",
+                r"c:\program files\restmonitor privileged",
                 Some(UnsafeTarget::ProtectedDir),
             ),
             (
@@ -969,6 +969,8 @@ pub(crate) mod tests {
                 Some(UnsafeTarget::LegacyRuntimeItem),
             ),
             (r"C:\Program Files\Other App", None),
+            (r"C:\Program Files\Argus Privileged", None),
+            (r"C:\Program Files\Argus Runtime", None),
             (r"C:\Program Files\RestMonitor Privileged 2", None),
             (r"D:\Tools\Argus", None),
         ] {
