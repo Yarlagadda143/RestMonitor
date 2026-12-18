@@ -1,4 +1,4 @@
-name: RestMonitor Windows Desktop Candidate
+name: RestMonitor Release Linker Map
 
 on:
   workflow_dispatch:
@@ -19,24 +19,17 @@ jobs:
       CARGO_TERM_COLOR: never
 
     steps:
-      - name: Checkout baseline
+      - name: Checkout source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
       - name: Prepare evidence
         run: |
-          New-Item -ItemType Directory -Path evidence -Force |
-            Out-Null
+          New-Item -ItemType Directory -Path evidence -Force | Out-Null
+          git rev-parse HEAD | Set-Content evidence/commit.txt
 
-          git rev-parse HEAD |
-            Set-Content evidence/commit.txt
-
-          Get-FileHash Cargo.lock,pnpm-lock.yaml -Algorithm SHA256 |
-            ConvertTo-Json |
-            Set-Content evidence/lockfiles-before.json
-
-      - name: Prepare exact Rust toolchain
+      - name: Install exact Rust toolchain
         run: |
           rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --no-self-update
 
@@ -47,7 +40,7 @@ jobs:
           rustc +1.100.1-x86_64-pc-windows-msvc -vV |
             Tee-Object evidence/rust-version.txt
 
-      - name: Compile RestMonitor helpers
+      - name: Compile original release helpers
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
 
@@ -58,22 +51,23 @@ jobs:
             exit $LASTEXITCODE
           }
 
-      - name: Compile RestMonitor desktop application
+      - name: Compile original release with linker map
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
 
           $release = Join-Path $PWD "target/x86_64-pc-windows-msvc/release"
 
           foreach ($file in @(
-              "argus-taskmgr-launcher.exe",
-              "argus-taskmgr-recover.exe"
+            "argus-taskmgr-launcher.exe",
+            "argus-taskmgr-recover.exe"
           )) {
             if (-not (Test-Path (Join-Path $release $file))) {
-              throw "Missing compiled helper: $file"
+              throw "Missing helper: $file"
             }
           }
 
           $env:ARGUS_BUILD_ASSETS = $release
+          $env:LINK = ($env:LINK + " /MAP").Trim()
 
           cargo +1.100.1-x86_64-pc-windows-msvc build --locked --release --target x86_64-pc-windows-msvc --jobs 3 -p argus --bin RestMonitor 2>&1 |
             Tee-Object evidence/desktop-build.txt
@@ -85,28 +79,97 @@ jobs:
           $exe = Join-Path $release "RestMonitor.exe"
 
           if (-not (Test-Path $exe)) {
-            throw "Desktop executable missing"
+            throw "Executable missing"
           }
 
-          Get-FileHash $exe -Algorithm SHA256 |
+          $maps = @(
+            Get-ChildItem $PWD -Recurse -File -Filter "RestMonitor*.map"
+          )
+
+          if ($maps.Count -ne 1) {
+            $maps | Select-Object FullName,Length | Format-List
+            throw "Expected exactly one desktop linker map"
+          }
+
+          Copy-Item $maps[0].FullName evidence/RestMonitor.map
+
+          Get-FileHash $exe,evidence/RestMonitor.map -Algorithm SHA256 |
             Format-List |
-            Out-File evidence/baseline-sha256.txt
+            Out-File evidence/hashes.txt
 
-          Get-Item $exe |
-            Select-Object Name,Length |
-            ConvertTo-Json |
-            Set-Content evidence/baseline-size.json
+          Write-Host "LINKER_MAP_GENERATED=PASS"
 
-      - name: Run standard Rust regression tests
+      - name: Verify machine code matches original production
         run: |
-          $PSNativeCommandUseErrorActionPreference = $false
+          $exe = "target/x86_64-pc-windows-msvc/release/RestMonitor.exe"
+          $bytes = [IO.File]::ReadAllBytes((Resolve-Path $exe).Path)
 
-          cargo +1.100.1-x86_64-pc-windows-msvc test --workspace --locked --jobs 3 2>&1 |
-            Tee-Object evidence/rust-tests.txt
+          $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+          $count = [BitConverter]::ToUInt16($bytes, $pe + 6)
+          $optionalSize = [BitConverter]::ToUInt16($bytes, $pe + 20)
+          $table = $pe + 24 + $optionalSize
 
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
+          $sha = [Security.Cryptography.SHA256]::Create()
+
+          $sections = @(
+            for ($i = 0; $i -lt $count; $i++) {
+              $offset = $table + ($i * 40)
+
+              $name = [Text.Encoding]::ASCII.GetString(
+                $bytes, $offset, 8
+              ).TrimEnd([char]0)
+
+              $virtualSize = [BitConverter]::ToUInt32($bytes, $offset + 8)
+              $rva = [BitConverter]::ToUInt32($bytes, $offset + 12)
+              $rawSize = [BitConverter]::ToUInt32($bytes, $offset + 16)
+              $rawPointer = [BitConverter]::ToUInt32($bytes, $offset + 20)
+              $flags = [BitConverter]::ToUInt32($bytes, $offset + 36)
+
+              if (($flags -band 0x20000000) -eq 0) {
+                continue
+              }
+
+              $hash = [BitConverter]::ToString(
+                $sha.ComputeHash(
+                  $bytes,
+                  [int]$rawPointer,
+                  [int]$rawSize
+                )
+              ).Replace("-", "")
+
+              [PSCustomObject]@{
+                Section = $name
+                RVA = ('0x{0:X8}' -f $rva)
+                VirtualSize = $virtualSize
+                RawSize = $rawSize
+                SHA256 = $hash
+              }
+            }
+          )
+
+          $sha.Dispose()
+
+          $sections |
+            ConvertTo-Json |
+            Set-Content evidence/code-layout.json
+
+          $sections | Format-List
+
+          if ($sections.Count -ne 1 -or
+              $sections[0].Section -ne ".text" -or
+              $sections[0].RVA -ne "0x00001000" -or
+              $sections[0].VirtualSize -ne 29978304 -or
+              $sections[0].RawSize -ne 29978624 -or
+              $sections[0].SHA256 -ne "FE9F8614BD9E909C6B23911F474D1DAEA7433652D0815F5C34B887357E14E72D") {
+
+            "PRODUCTION_CODE_MATCH=NO" |
+              Set-Content evidence/match-result.txt
+
+            throw "Code layout differs. Do not use this map for the original trace."
           }
+
+          "PRODUCTION_CODE_MATCH=PASS" |
+            Tee-Object evidence/match-result.txt
 
       - name: Verify locked dependencies
         if: always()
@@ -117,28 +180,17 @@ jobs:
           }
 
           foreach ($file in $expected.Keys) {
-            $hash = (Get-FileHash $file -Algorithm SHA256).Hash
-
-            if ($hash -ne $expected[$file]) {
+            if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $expected[$file]) {
               throw "Lockfile changed: $file"
             }
 
             Write-Host "UNCHANGED=$file"
           }
 
-      - name: Upload build evidence
+      - name: Upload linker map evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: restmonitor-desktop-evidence
+          name: restmonitor-linkmap-evidence
           path: evidence/
-          retention-days: 14
-
-      - name: Upload unsigned RestMonitor executable
-        if: success()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: restmonitor-desktop-windows-x64
-          path: target/x86_64-pc-windows-msvc/release/RestMonitor.exe
-          if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
