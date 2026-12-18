@@ -128,6 +128,18 @@ pub(super) fn suffix_damage(
     height: u32,
 ) -> Option<Vec<RECT>> {
     let mut regions = Vec::new();
+    suffix_damage_into(scene, batches, width, height, &mut regions)
+        .then_some(regions)
+}
+
+fn suffix_damage_into(
+    scene: &Scene,
+    batches: &[PrimitiveBatch],
+    width: u32,
+    height: u32,
+    regions: &mut Vec<RECT>,
+) -> bool {
+    regions.clear();
     let mut include = |bounds: Bounds<ScaledPixels>, mask: ContentMask<ScaledPixels>| {
         let clipped = bounds.intersect(&mask.bounds);
         if !clipped.is_empty() {
@@ -138,7 +150,7 @@ pub(super) fn suffix_damage(
                 bottom: (clipped.bottom().as_f32().ceil() as i32 + 1).clamp(0, height as i32),
             };
             if rect.right > rect.left && rect.bottom > rect.top {
-                merge_damage(&mut regions, rect);
+                merge_damage(regions, rect);
             }
         }
     };
@@ -147,7 +159,7 @@ pub(super) fn suffix_damage(
             // Shadows can extend beyond primitive bounds; use full presentation.
             PrimitiveBatch::Shadows(_)
             | PrimitiveBatch::NativeViews(_)
-            | PrimitiveBatch::Surfaces(_) => return None,
+            | PrimitiveBatch::Surfaces(_) => return false,
             PrimitiveBatch::Quads(range) => {
                 for i in range.clone() {
                     let item = &scene.quads[i];
@@ -196,7 +208,7 @@ pub(super) fn suffix_damage(
             }
         }
     }
-    (!regions.is_empty()).then_some(regions)
+    !regions.is_empty()
 }
 
 pub(super) fn primitive_count(scene: &Scene) -> usize {
@@ -339,23 +351,25 @@ pub(super) fn independent_sprite_regions(
         return composition_rejected("empty-regions");
     }
     let mut restore = Vec::new();
+    let mut uncovered = Vec::new();
+    let mut pieces = Vec::new();
     for batch in quads {
         let PrimitiveBatch::Quads(range) = batch else {
             unreachable!()
         };
         for index in range {
-            let Some(damage) = suffix_damage(
+            if !suffix_damage_into(
                 scene,
                 &[PrimitiveBatch::Quads(index..index + 1)],
                 width,
                 height,
-            ) else {
+                &mut uncovered,
+            ) {
                 continue;
-            };
+            }
             // Earlier images restore their own masks before this bar is drawn.
             // Copy only the bar's remaining background, including when its
             // restoration padding crosses the edge of a chart.
-            let mut uncovered = damage;
             for (image, order) in &images {
                 if *order < scene.quads[index].order
                     && uncovered.iter().any(|rect| {
@@ -365,13 +379,16 @@ pub(super) fn independent_sprite_regions(
                             && image.top < rect.bottom
                     })
                 {
-                    uncovered = uncovered
-                        .into_iter()
-                        .flat_map(|rect| subtract_rect(rect, *image))
-                        .collect();
+                    pieces.clear();
+                    pieces.extend(
+                        uncovered
+                            .drain(..)
+                            .flat_map(|rect| subtract_rect(rect, *image)),
+                    );
+                    std::mem::swap(&mut uncovered, &mut pieces);
                 }
             }
-            for rect in uncovered {
+            for rect in uncovered.drain(..) {
                 merge_damage(&mut restore, rect);
             }
         }
@@ -392,3 +409,6 @@ pub(super) fn independent_sprite_regions(
         restore,
     })
 }
+
+#[cfg(test)]
+mod restmonitor_damage_tests;

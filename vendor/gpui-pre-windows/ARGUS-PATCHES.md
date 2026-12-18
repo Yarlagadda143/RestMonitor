@@ -204,3 +204,8 @@ While `gpui::windows_system_pointer_ignored()` is set, `WindowsWindowInner::hand
 The alignment and capability checks follow [VSSetConstantBuffers1](https://learn.microsoft.com/en-us/windows/win32/api/d3d11_1/nf-d3d11_1-id3d11devicecontext1-vssetconstantbuffers1) and [D3D11_FEATURE_DATA_D3D11_OPTIONS](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_feature_data_d3d11_options). `ARGUS_GPUI_DIAGNOSTICS` reports the selected capability for owned tests. Remove the patch when equivalent behavior is available upstream.
 
 `PlatformWindow::prompt` (`src/window.rs`) calls `TaskDialogIndirect` through `src/task_dialog.rs`, which looks the function up in the process's comctl32.dll the first time a prompt opens, instead of importing it. Only comctl32.dll 6 has the function. A process without a Common Controls 6 activation context binds the system's version 5.82, and an executable importing `TaskDialogIndirect` (by name, or by the SDK's ordinal 345, which 5.82 lacks too) then does not load at all: the copy of argus.exe that the installer runs from its temporary folder showed "entry point not found" on a user's machine. Without version 6 the prompt fails with `ERROR_PROC_NOT_FOUND` like a failed task dialog. Argus's `scripts/bundle.mjs` rejects comctl32 imports that version 5.82 lacks. [TaskDialogIndirect](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-taskdialogindirect)
+
+
+## RestMonitor damage scratch reuse
+
+Reuse rectangle vectors during independent chart composition. Preserve clipping, subtraction order, merging and fallback decisions. The test module contains the exact original control implementation.
