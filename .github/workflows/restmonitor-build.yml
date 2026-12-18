@@ -1,4 +1,4 @@
-name: RestMonitor Damage Comparison
+name: RestMonitor Renderer Control Verification
 
 on:
   workflow_dispatch:
@@ -15,11 +15,15 @@ jobs:
       run:
         shell: pwsh
 
+    env:
+      CARGO_TERM_COLOR: never
+
     steps:
-      - name: Checkout candidate
+      - name: Checkout optimized candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Prepare evidence
         run: |
@@ -30,15 +34,122 @@ jobs:
           rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --no-self-update
           if ($LASTEXITCODE -ne 0) { throw "Toolchain setup failed" }
 
-      - name: Run renderer tests and exact same-runner comparison
+      - name: Compare original and optimized renderer suites
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
+
+          $base = "969cdf924bea6144b4076441d9067e9a6e2b0b29"
+          $source = "vendor/gpui-pre-windows/src/scene_split.rs"
+
+          function Invoke-Renderer($label) {
+            cargo +1.100.1-x86_64-pc-windows-msvc test --release --locked --jobs 3 -p gpui-pre-windows --lib -- --nocapture --test-threads=1 2>&1 |
+              Tee-Object "evidence/$label.txt" |
+              Out-Host
+
+            return $LASTEXITCODE
+          }
+
+          function Read-RendererResult($label, $exitCode) {
+            $log = Get-Content "evidence/$label.txt" -Raw
+
+            $summary = [regex]::Match(
+              $log,
+              'test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;'
+            )
+
+            if (-not $summary.Success) {
+              throw "Missing test summary: $label"
+            }
+
+            $knownGpuFailure = (
+              $log -match '0x80004002' -and
+              $log -match 'animated_partial_prefix_matches_a_complete_gpu_paint \.\.\. FAILED'
+            )
+
+            return [pscustomobject]@{
+              implementation = $label
+              exitCode = $exitCode
+              passed = [int]$summary.Groups[2].Value
+              failed = [int]$summary.Groups[3].Value
+              ignored = [int]$summary.Groups[4].Value
+              knownGpuFailure = $knownGpuFailure
+            }
+          }
+
+          Write-Host "===== CONTROL: ORIGINAL DAMAGE IMPLEMENTATION ====="
+
+          try {
+            git restore --source=$base --worktree -- $source
+
+            if ($LASTEXITCODE -ne 0) {
+              throw "Control source restoration failed"
+            }
+
+            Remove-Item Env:RESTMONITOR_DAMAGE_BENCH -ErrorAction SilentlyContinue
+
+            $controlExit = Invoke-Renderer "control"
+          }
+          finally {
+            git restore --source=HEAD --worktree -- $source
+
+            if ($LASTEXITCODE -ne 0) {
+              throw "Candidate source restoration failed"
+            }
+          }
+
+          Write-Host "===== OPTIMIZED: DAMAGE VECTOR REUSE ====="
+
           $env:RESTMONITOR_DAMAGE_BENCH = "1"
 
-          cargo +1.100.1-x86_64-pc-windows-msvc test --release --locked --jobs 3 -p gpui-pre-windows --lib -- --nocapture --test-threads=1 2>&1 |
-            Tee-Object evidence/damage-comparison.txt
+          $optimizedExit = Invoke-Renderer "optimized"
 
-          if ($LASTEXITCODE -ne 0) { throw "Renderer testing failed" }
+          $control = Read-RendererResult "control" $controlExit
+          $optimized = Read-RendererResult "optimized" $optimizedExit
+
+          @($control, $optimized) |
+            ConvertTo-Json |
+            Tee-Object evidence/summary.json
+
+          if (
+            $optimized.passed -ne ($control.passed + 2) -or
+            $optimized.failed -ne $control.failed -or
+            $optimized.ignored -ne $control.ignored
+          ) {
+            throw "Control and candidate regression totals differ"
+          }
+
+          if (
+            $control.exitCode -eq 0 -and
+            $optimized.exitCode -eq 0 -and
+            $control.failed -eq 0 -and
+            $optimized.failed -eq 0
+          ) {
+            "RENDERER_GATE=PASS" |
+              Tee-Object evidence/classification.txt
+          }
+          elseif (
+            $control.exitCode -ne 0 -and
+            $optimized.exitCode -ne 0 -and
+            $control.failed -eq 1 -and
+            $optimized.failed -eq 1 -and
+            $control.knownGpuFailure -and
+            $optimized.knownGpuFailure
+          ) {
+            @(
+              "SAME_GPU_FAILURE_PRESENT_IN_CONTROL=YES",
+              "RENDERER_GATE=BLOCKED_GPU_INTERFACE",
+              "FULL_GPU_VALIDATION_REQUIRED=YES"
+            ) | Tee-Object evidence/classification.txt
+          }
+          else {
+            throw "Unexpected or unmatched renderer failure"
+          }
+
+          git diff --exit-code -- $source
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Optimized renderer source was not preserved"
+          }
 
       - name: Verify locked dependencies
         if: always()
@@ -50,16 +161,14 @@ jobs:
 
           foreach ($file in $expected.Keys) {
             if ((Get-FileHash $file).Hash -ne $expected[$file]) {
-              throw "Lockfile changed: $file"
+              throw "Dependency integrity failure: $file"
             }
           }
 
-          Write-Host "DEPENDENCY_INTEGRITY=PASS"
-
-      - name: Upload renderer evidence
+      - name: Upload comparison evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: restmonitor-damage-comparison
+          name: restmonitor-renderer-control
           path: evidence/
           retention-days: 7
