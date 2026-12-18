@@ -1,4 +1,4 @@
-name: RestMonitor Batch Selection Comparison
+name: RestMonitor Windows Desktop Candidate
 
 on:
   workflow_dispatch:
@@ -7,50 +7,106 @@ permissions:
   contents: read
 
 jobs:
-  comparison:
+  baseline:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 120
 
     defaults:
       run:
         shell: pwsh
 
+    env:
+      CARGO_TERM_COLOR: never
+
     steps:
-      - name: Checkout isolated optimization
+      - name: Checkout baseline
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
       - name: Prepare evidence
         run: |
-          New-Item -ItemType Directory -Path evidence | Out-Null
+          New-Item -ItemType Directory -Path evidence -Force |
+            Out-Null
 
-      - name: Install exact Rust toolchain
+          git rev-parse HEAD |
+            Set-Content evidence/commit.txt
+
+          Get-FileHash Cargo.lock,pnpm-lock.yaml -Algorithm SHA256 |
+            ConvertTo-Json |
+            Set-Content evidence/lockfiles-before.json
+
+      - name: Prepare exact Rust toolchain
         run: |
-          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
-          if ($LASTEXITCODE -ne 0) { throw "Toolchain installation failed" }
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --no-self-update
 
-      - name: Compile exact selection comparison
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          rustc +1.100.1-x86_64-pc-windows-msvc -vV |
+            Tee-Object evidence/rust-version.txt
+
+      - name: Compile RestMonitor helpers
         run: |
-          rustc +1.100.1-x86_64-pc-windows-msvc `
-            --edition=2024 `
-            --test `
-            -C opt-level=3 `
-            -C codegen-units=1 `
-            -C lto=fat `
-            src-gpui/tests/restmonitor_batch_heads.rs `
-            -o evidence/batch-heads-test.exe
+          $PSNativeCommandUseErrorActionPreference = $false
 
-          if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
+          cargo +1.100.1-x86_64-pc-windows-msvc build --locked --release --target x86_64-pc-windows-msvc --jobs 3 -p argus-service --bins 2>&1 |
+            Tee-Object evidence/helpers-build.txt
 
-      - name: Exhaustive parity and same-runner benchmark
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Compile RestMonitor desktop application
         run: |
-          $env:RESTMONITOR_HEAD_BENCH = "1"
+          $PSNativeCommandUseErrorActionPreference = $false
 
-          & .\evidence\batch-heads-test.exe --nocapture --test-threads=1 |
-            Tee-Object -FilePath evidence/comparison.txt
+          $release = Join-Path $PWD "target/x86_64-pc-windows-msvc/release"
 
-          if ($LASTEXITCODE -ne 0) { throw "Comparison failed" }
+          foreach ($file in @(
+              "argus-taskmgr-launcher.exe",
+              "argus-taskmgr-recover.exe"
+          )) {
+            if (-not (Test-Path (Join-Path $release $file))) {
+              throw "Missing compiled helper: $file"
+            }
+          }
+
+          $env:ARGUS_BUILD_ASSETS = $release
+
+          cargo +1.100.1-x86_64-pc-windows-msvc build --locked --release --target x86_64-pc-windows-msvc --jobs 3 -p argus --bin RestMonitor 2>&1 |
+            Tee-Object evidence/desktop-build.txt
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $exe = Join-Path $release "RestMonitor.exe"
+
+          if (-not (Test-Path $exe)) {
+            throw "Desktop executable missing"
+          }
+
+          Get-FileHash $exe -Algorithm SHA256 |
+            Format-List |
+            Out-File evidence/baseline-sha256.txt
+
+          Get-Item $exe |
+            Select-Object Name,Length |
+            ConvertTo-Json |
+            Set-Content evidence/baseline-size.json
+
+      - name: Run standard Rust regression tests
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+
+          cargo +1.100.1-x86_64-pc-windows-msvc test --workspace --locked --jobs 3 2>&1 |
+            Tee-Object evidence/rust-tests.txt
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
 
       - name: Verify locked dependencies
         if: always()
@@ -61,17 +117,28 @@ jobs:
           }
 
           foreach ($file in $expected.Keys) {
-            if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $expected[$file]) {
+            $hash = (Get-FileHash $file -Algorithm SHA256).Hash
+
+            if ($hash -ne $expected[$file]) {
               throw "Lockfile changed: $file"
             }
+
+            Write-Host "UNCHANGED=$file"
           }
 
-          Write-Host "DEPENDENCY_INTEGRITY=PASS"
-
-      - name: Upload comparison evidence
+      - name: Upload build evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: restmonitor-batch-comparison
-          path: evidence/comparison.txt
-          retention-days: 7
+          name: restmonitor-desktop-evidence
+          path: evidence/
+          retention-days: 14
+
+      - name: Upload unsigned RestMonitor executable
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: restmonitor-desktop-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/RestMonitor.exe
+          if-no-files-found: error
+          retention-days: 14
