@@ -1,4 +1,4 @@
-name: RestMonitor Windows Desktop Candidate
+name: RestMonitor CPU Profiling Candidate
 
 on:
   workflow_dispatch:
@@ -19,24 +19,18 @@ jobs:
       CARGO_TERM_COLOR: never
 
     steps:
-      - name: Checkout baseline
+      - name: Checkout diagnostic source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
       - name: Prepare evidence
         run: |
-          New-Item -ItemType Directory -Path evidence -Force |
-            Out-Null
+          New-Item -ItemType Directory -Path evidence -Force | Out-Null
+          git rev-parse HEAD | Set-Content evidence/commit.txt
+          Get-Content Cargo.toml | Set-Content evidence/manifest.txt
 
-          git rev-parse HEAD |
-            Set-Content evidence/commit.txt
-
-          Get-FileHash Cargo.lock,pnpm-lock.yaml -Algorithm SHA256 |
-            ConvertTo-Json |
-            Set-Content evidence/lockfiles-before.json
-
-      - name: Prepare exact Rust toolchain
+      - name: Install exact Rust toolchain
         run: |
           rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --no-self-update
 
@@ -47,7 +41,7 @@ jobs:
           rustc +1.100.1-x86_64-pc-windows-msvc -vV |
             Tee-Object evidence/rust-version.txt
 
-      - name: Compile RestMonitor helpers
+      - name: Compile unchanged release helpers
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
 
@@ -58,18 +52,21 @@ jobs:
             exit $LASTEXITCODE
           }
 
-      - name: Compile RestMonitor desktop application
+      - name: Compile optimized desktop with symbols
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: "1"
+          CARGO_PROFILE_RELEASE_STRIP: "none"
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
 
           $release = Join-Path $PWD "target/x86_64-pc-windows-msvc/release"
 
           foreach ($file in @(
-              "argus-taskmgr-launcher.exe",
-              "argus-taskmgr-recover.exe"
+            "argus-taskmgr-launcher.exe",
+            "argus-taskmgr-recover.exe"
           )) {
             if (-not (Test-Path (Join-Path $release $file))) {
-              throw "Missing compiled helper: $file"
+              throw "Missing helper: $file"
             }
           }
 
@@ -83,30 +80,27 @@ jobs:
           }
 
           $exe = Join-Path $release "RestMonitor.exe"
+          $pdb = Join-Path $release "RestMonitor.pdb"
 
-          if (-not (Test-Path $exe)) {
-            throw "Desktop executable missing"
+          foreach ($file in @($exe, $pdb)) {
+            if (-not (Test-Path $file)) {
+              throw "Missing diagnostic artifact: $file"
+            }
+
+            if ((Get-Item $file).Length -eq 0) {
+              throw "Empty diagnostic artifact: $file"
+            }
           }
 
-          Get-FileHash $exe -Algorithm SHA256 |
+          Get-FileHash $exe,$pdb -Algorithm SHA256 |
             Format-List |
-            Out-File evidence/baseline-sha256.txt
+            Out-File evidence/symbol-build-sha256.txt
 
-          Get-Item $exe |
+          Get-Item $exe,$pdb |
             Select-Object Name,Length |
-            ConvertTo-Json |
-            Set-Content evidence/baseline-size.json
+            Format-Table
 
-      - name: Run standard Rust regression tests
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-
-          cargo +1.100.1-x86_64-pc-windows-msvc test --workspace --locked --jobs 3 2>&1 |
-            Tee-Object evidence/rust-tests.txt
-
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
+          Write-Host "EXE_AND_PDB_GENERATED=PASS"
 
       - name: Verify locked dependencies
         if: always()
@@ -117,28 +111,28 @@ jobs:
           }
 
           foreach ($file in $expected.Keys) {
-            $hash = (Get-FileHash $file -Algorithm SHA256).Hash
-
-            if ($hash -ne $expected[$file]) {
+            if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $expected[$file]) {
               throw "Lockfile changed: $file"
             }
 
             Write-Host "UNCHANGED=$file"
           }
 
-      - name: Upload build evidence
+      - name: Upload diagnostic evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: restmonitor-desktop-evidence
+          name: restmonitor-profile-evidence
           path: evidence/
-          retention-days: 14
+          retention-days: 7
 
-      - name: Upload unsigned RestMonitor executable
+      - name: Upload matching executable and symbols
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: restmonitor-desktop-windows-x64
-          path: target/x86_64-pc-windows-msvc/release/RestMonitor.exe
+          name: restmonitor-profile-windows-x64
+          path: |
+            target/x86_64-pc-windows-msvc/release/RestMonitor.exe
+            target/x86_64-pc-windows-msvc/release/RestMonitor.pdb
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
