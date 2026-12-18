@@ -1,8 +1,13 @@
-use super::*;
-use gpui::{
-    AtlasTextureId, AtlasTextureKind, AtlasTile, Quad,
-    RetainedBar, TileId, point, size, white,
+use super::{
+    PrefixComposition, composition_rejected, independent_sprite_regions,
+    merge_damage, scene_cache, subtract_rect, suffix_damage,
 };
+use gpui::{
+    AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, ContentMask,
+    PolychromeSprite, PrimitiveBatch, Quad, RetainedBar, ScaledPixels,
+    Scene, TileId, point, size, white,
+};
+use windows::Win32::Foundation::RECT;
 use std::{hint::black_box, time::Instant};
 
 fn rect_bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<ScaledPixels> {
