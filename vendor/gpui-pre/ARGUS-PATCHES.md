@@ -80,3 +80,8 @@ Local changes:
 The owned-window probe exercises normal startup, caption movement, resize, frame timing, and foreground isolation. Remove these patches when an upstream version provides equivalent behavior.
 
 `Window::request_view_redraw`（`src/window/argus_frames.rs`）允许在绘制之外只使指定视图重绘，沿用动画帧的失效机制，不通知观察者，也不连带失效缓存子视图。调用方必须为输入变化的子视图单独发送通知。Argus 在新快照到达时用它重绘桌面自身的元素树（状态栏）和进程页自身的元素树，并只通知内容随采样变化的区域；指针进出列表时也只重绘桌面自身的元素树。
+
+
+## RestMonitor batch head selection
+
+Select the two smallest primitive heads instead of sorting all nine. Preserve the original order/kind comparison, empty-head sentinel, texture grouping and primitive ranges.

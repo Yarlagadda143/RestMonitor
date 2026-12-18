@@ -15,6 +15,7 @@ use std::{
 };
 
 // Argus patches, in files of their own.
+mod argus_batch_heads;
 mod argus_hover;
 mod argus_primitives;
 mod argus_transform;
@@ -721,7 +722,7 @@ impl<'a> Iterator for BatchIterator<'a> {
     type Item = PrimitiveBatch;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let mut orders_and_kinds = [
+        let orders_and_kinds = [
             (
                 self.shadows_iter.peek().map(|s| s.order),
                 PrimitiveKind::Shadow,
@@ -758,10 +759,7 @@ impl<'a> Iterator for BatchIterator<'a> {
                 PrimitiveKind::NativeView,
             ),
         ];
-        orders_and_kinds.sort_by_key(|(order, kind)| (order.unwrap_or(u32::MAX), *kind));
-
-        let first = orders_and_kinds[0];
-        let second = orders_and_kinds[1];
+        let (first, second) = argus_batch_heads::two_batch_heads(orders_and_kinds);
         let (batch_kind, max_order_and_kind) = if first.0.is_some() {
             (first.1, (second.0.unwrap_or(u32::MAX), second.1))
         } else {
