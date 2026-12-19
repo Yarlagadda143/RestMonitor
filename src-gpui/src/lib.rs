@@ -255,6 +255,10 @@ pub fn run() -> anyhow::Result<()> {
         }
     }
     let meta = argus_core::diagnostics::startup_phase("host.metadata", MetaStore::new);
+    let local_data = paths.app_local_data_dir()?;
+    if let Some(os) = diagnostics::windows_version() {
+        argus_core::hardware::configure_gpu_cache(local_data.join("gpu-cache"), os);
+    }
     let rules = Arc::new(RuleRunner::spawn(elevated));
     let sampler = if options.fixture.is_some() {
         log::info!(target: "argus_startup", "phase=host.sampler; fixture=true; native_collection=false");
@@ -292,7 +296,6 @@ pub fn run() -> anyhow::Result<()> {
         services: ServiceCatalog::default(),
         rules,
     };
-    let local_data = paths.app_local_data_dir()?;
     let saved = settings.get();
     let default = local_data.join("history");
     let configured = saved.history_dir.as_deref().unwrap_or(&default);

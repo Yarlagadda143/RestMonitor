@@ -9,6 +9,10 @@ mod cpu;
 mod disk;
 pub mod disk_details;
 mod gpu;
+#[cfg(windows)]
+mod gpu_cache;
+#[cfg(windows)]
+pub use gpu_cache::configure_gpu_cache;
 mod kernel_sensors;
 mod memory;
 mod net;

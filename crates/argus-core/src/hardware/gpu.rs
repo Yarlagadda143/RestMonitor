@@ -783,6 +783,12 @@ fn describe(a: &D3DKMT_ADAPTERINFO, metadata: &mut metadata::Metadata) -> Option
     let vendor = query_info(a.hAdapter, KMTQAITYPE_PHYSICALADAPTERDEVICEIDS, &mut ids)
         .then_some(ids.DeviceIds.VendorID);
     let driver = metadata.driver(luid);
+    let direct_x = super::gpu_cache::lookup(
+        ((luid.HighPart as u32 as u64) << 32) | luid.LowPart as u64,
+        driver.device.as_ref().map(|device| device.instance_id()),
+        driver.version.as_deref(),
+        || metadata.direct_x(luid),
+    );
     let has_location = driver.has_location;
     let powers_down = power::powers_down(adapter_type);
     // Answers "why are there no sensor readings" for a GPU that was asleep.
@@ -811,7 +817,7 @@ fn describe(a: &D3DKMT_ADAPTERINFO, metadata: &mut metadata::Metadata) -> Option
                 intel_integrated: processor_graphics(vendor, pci),
                 driver_version: driver.version,
                 driver_date: driver.date,
-                direct_x: metadata.direct_x(luid),
+                direct_x,
             }),
             memory,
             node_engine,
