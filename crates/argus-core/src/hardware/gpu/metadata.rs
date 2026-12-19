@@ -75,18 +75,14 @@ mod native {
 
     pub(crate) struct Metadata {
         pub(super) drivers: HashMap<u64, Driver>,
-        factory: Option<IDXGIFactory4>,
+        factory: std::cell::OnceCell<Option<IDXGIFactory4>>,
     }
 
     impl Metadata {
         pub fn new() -> Self {
             Self {
                 drivers: crate::diagnostics::startup_phase("gpu.metadata.pnp", drivers),
-                factory: crate::diagnostics::startup_phase(
-                    "gpu.metadata.dxgi-factory",
-                    || unsafe { CreateDXGIFactory1() },
-                )
-                .ok(),
+                factory: std::cell::OnceCell::new(),
             }
         }
 
@@ -95,8 +91,15 @@ mod native {
         }
 
         pub fn direct_x(&self, luid: LUID) -> Option<DirectXInfo> {
+            // Do not initialize the DXGI driver stack on a metadata cache hit.
+            let factory = self.factory.get_or_init(|| {
+                crate::diagnostics::startup_phase("gpu.metadata.dxgi-factory", || unsafe {
+                    CreateDXGIFactory1()
+                })
+                .ok()
+            });
             let adapter: IDXGIAdapter =
-                unsafe { self.factory.as_ref()?.EnumAdapterByLuid(luid) }.ok()?;
+                unsafe { factory.as_ref()?.EnumAdapterByLuid(luid) }.ok()?;
             // A null output tests capability without creating/retaining a D3D12 device.
             for level in [
                 D3D_FEATURE_LEVEL_12_2,
