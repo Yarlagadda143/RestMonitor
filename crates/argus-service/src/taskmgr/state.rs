@@ -191,6 +191,18 @@ mod tests {
         )
     }
     #[test]
+    fn restmonitor_supports_explicit_replacement_and_restore() {
+        assert!(std::hint::black_box(crate::taskmgr::REPLACEMENT_ENABLED));
+        let mut store = Memory::default();
+        let before = store.live.clone();
+        let mut journal = activate(&mut store).unwrap();
+        assert_eq!(journal.phase, Phase::Active);
+        assert_ne!(store.live, before);
+        restore(&mut store, &mut journal).unwrap();
+        assert_eq!(store.live, before);
+        assert_eq!(journal.phase, Phase::Restored);
+    }
+    #[test]
     fn enable_and_restore_are_durable_and_idempotent() {
         let mut s = Memory::default();
         let mut j = activate(&mut s).unwrap();

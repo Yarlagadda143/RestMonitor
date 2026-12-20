@@ -141,19 +141,6 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     #[test]
-    fn restmonitor_supports_explicit_replacement_and_restore() {
-        assert!(std::hint::black_box(REPLACEMENT_ENABLED));
-        let (mut record, _files, mut journal) = enabled();
-        assert_eq!(journal_state(&journal, &record.live), TaskmgrState::Enabled);
-        state::restore(&mut record, &mut journal).unwrap();
-        assert_eq!(record.live, journal.before);
-        assert_eq!(
-            journal_state(&journal, &record.live),
-            TaskmgrState::Disabled
-        );
-    }
-
-    #[test]
     fn recovery_text_has_every_locale_and_the_exact_names() {
         let text = recovery_text();
         let key = format!(r"HKLM\{}", registry::KEY);
